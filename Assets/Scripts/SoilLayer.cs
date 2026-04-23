@@ -1,7 +1,7 @@
 using System.Collections;
 using UnityEngine;
 
-public class SoilLayer : MonoBehaviour
+public class SoilLayer : MonoBehaviour, IInteractable
 {
     // ================= 土层类型枚举 =================
     public enum SoilType
@@ -24,21 +24,26 @@ public class SoilLayer : MonoBehaviour
     public SoilLayer nextLayer;
 
     [Header("设置")]
-    public float removeDelay = 0.3f;   // 延迟删除时间
-    public float playerLift = 0.15f;   // 防掉落抬高值
+    public float removeDelay = 0.3f;
+    public float playerLift = 0.15f;
 
     private Collider col;
-    private bool isDigging = false;     // 防止重复挖掘
+    private bool isDigging = false;
 
     void Start()
     {
         col = GetComponent<Collider>();
 
-        // 初始化碰撞状态
         if (col != null)
         {
             col.enabled = isUnlocked;
         }
+    }
+
+    // ================= 实现 IInteractable 接口 =================
+    public void Interact(ToolSystem.ToolType toolType)
+    {
+        OnDig(toolType);
     }
 
     // ================= 工具判断核心方法 =================
@@ -47,16 +52,16 @@ public class SoilLayer : MonoBehaviour
         switch (soilType)
         {
             case SoilType.TopSoil:
-                return tool == ToolSystem.ToolType.Trowel   // ⭐ 手铲
-                    || tool == ToolSystem.ToolType.Shovel;  // （可选）铁锹也能挖
+                return tool == ToolSystem.ToolType.Trowel
+                    || tool == ToolSystem.ToolType.Shovel;
 
             case SoilType.SoftSoil:
                 return tool == ToolSystem.ToolType.Shovel
-                    || tool == ToolSystem.ToolType.Trowel   // ⭐ 加上手铲
+                    || tool == ToolSystem.ToolType.Trowel
                     || tool == ToolSystem.ToolType.Brush;
 
             case SoilType.HardSoil:
-                return tool == ToolSystem.ToolType.Shovel;  // 只允许铁锹
+                return tool == ToolSystem.ToolType.Shovel;
 
             case SoilType.Fine:
                 return tool == ToolSystem.ToolType.Brush;
@@ -89,8 +94,8 @@ public class SoilLayer : MonoBehaviour
         }
     }
 
-    // ================= 挖掘入口（由ToolSystem调用） =================
-    public void OnDig()
+    // ================= 挖掘入口（接收工具类型参数） =================
+    public void OnDig(ToolSystem.ToolType toolType)
     {
         // ==============================
         // ⭐ 限制 TopSoil 必须先划线+探测
@@ -103,15 +108,15 @@ public class SoilLayer : MonoBehaviour
             {
                 Debug.Log("❌ 未满足挖掘条件");
 
-                // ⭐ UI提示（关键）
                 if (UIManager.Instance != null)
                 {
                     UIManager.Instance.ShowGuidance("请先划线并使用洛阳铲探测");
                 }
 
-                return; // ⭐阻止继续挖掘
+                return;
             }
         }
+
         // 防止重复挖掘
         if (isDigging)
         {
@@ -125,36 +130,19 @@ public class SoilLayer : MonoBehaviour
             return;
         }
 
-        // 2️⃣ 获取当前工具
-        ToolSystem toolSystem = FindObjectOfType<ToolSystem>();
-
-        if (toolSystem == null)
+        // 2️⃣ 工具类型检查（使用传入的参数）
+        if (!CanUseTool(toolType))
         {
-            Debug.LogError("❌ 找不到 ToolSystem");
-            return;
-        }
-
-        ToolSystem.ToolType currentTool = toolSystem.GetCurrentToolType();
-
-        // 3️⃣ 工具类型检查
-        if (!CanUseTool(currentTool))
-        {
-            // 显示具体提示
             string tip = $"❌ {GetRecommendedToolTip()}";
             ShowGuidance(tip, 5f);
-
-            // 播放错误音效（可选）
             PlaySound(false);
             return;
         }
 
         // 4️⃣ 成功挖掘
-        Debug.Log($"✅ 挖掘土层 [{layerIndex}]：{gameObject.name}，使用工具：{currentTool}");
+        Debug.Log($"✅ 挖掘土层 [{layerIndex}]：{gameObject.name}，使用工具：{toolType}");
 
-        // 播放成功音效（可选）
         PlaySound(true);
-
-        // 开始挖掘协程
         StartCoroutine(DigRoutine());
     }
 
@@ -163,25 +151,18 @@ public class SoilLayer : MonoBehaviour
     {
         isDigging = true;
 
-        // ⭐1. 先解锁下一层（关键！）
         if (nextLayer != null)
         {
             nextLayer.Unlock();
             Debug.Log($"🔓 解锁下一层：{nextLayer.gameObject.name}");
         }
 
-        // ⭐2. 抬高玩家（防止卡入/掉落）
         LiftPlayer();
-
-        // ⭐3. 播放挖掘特效（可选）
         PlayDigEffect();
 
-        // ⭐4. 延迟删除当前层
         yield return new WaitForSeconds(removeDelay);
 
-        // 禁用而不是销毁，方便后续重置
         gameObject.SetActive(false);
-
         isDigging = false;
 
         Debug.Log($"🗑️ 土层已移除：{gameObject.name}");
@@ -199,12 +180,10 @@ public class SoilLayer : MonoBehaviour
 
         if (col != null)
         {
-            col.enabled = true; // ⭐开启碰撞（接住玩家）
+            col.enabled = true;
         }
 
         Debug.Log($"🔓 解锁土层：{gameObject.name} (类型：{soilType})");
-
-        // 播放解锁特效（可选）
         PlayUnlockEffect();
     }
 
@@ -220,36 +199,29 @@ public class SoilLayer : MonoBehaviour
         }
     }
 
-    // ================= UI提示（使用 GuidanceManager） =================
+    // ================= UI提示 =================
     void ShowGuidance(string message, float duration)
     {
-        // 尝试使用 GuidanceManager
         if (UIManager.Instance != null)
         {
             UIManager.Instance.ShowGuidance(message, duration);
         }
         else
         {
-            // 备用方案：输出到控制台
             Debug.Log($"[提示] {message}");
         }
     }
 
-    // ================= 音效（可选，需要 AudioSource） =================
+    // ================= 音效 =================
     void PlaySound(bool success)
     {
         AudioSource audio = GetComponent<AudioSource>();
-        if (audio != null)
-        {
-            // 如果有音效组件，可以播放不同音效
-            // audio.PlayOneShot(success ? successClip : failClip);
-        }
+        // 如果有音效组件，可以播放不同音效
     }
 
-    // ================= 特效（可选） =================
+    // ================= 特效 =================
     void PlayDigEffect()
     {
-        // 可以在这里添加粒子特效
         ParticleSystem ps = GetComponentInChildren<ParticleSystem>();
         if (ps != null)
         {
@@ -260,14 +232,24 @@ public class SoilLayer : MonoBehaviour
     void PlayUnlockEffect()
     {
         // 解锁时的视觉效果
-        // 例如：材质闪烁、粒子等
     }
 
     // ================= 调试辅助 =================
     [ContextMenu("测试挖掘")]
     void TestDig()
     {
+        ToolSystem toolSystem = FindObjectOfType<ToolSystem>();
+        ToolSystem.ToolType currentTool = toolSystem != null ? toolSystem.GetCurrentToolType() : ToolSystem.ToolType.None;
         Debug.Log($"🧪 测试挖掘：{gameObject.name} (解锁:{isUnlocked}, 类型:{soilType})");
-        OnDig();
+        OnDig(currentTool);
+    }
+    // ================= 兼容旧调用的无参数版本 =================
+    public void OnDig()
+    {
+        // 获取当前工具类型
+        ToolSystem toolSystem = FindObjectOfType<ToolSystem>();
+        ToolSystem.ToolType currentTool = toolSystem != null ? toolSystem.GetCurrentToolType() : ToolSystem.ToolType.None;
+
+        OnDig(currentTool);
     }
 }

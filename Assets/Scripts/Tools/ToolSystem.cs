@@ -2,14 +2,19 @@
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
+using UnityEngine.InputSystem;
 using UnityEngine.UI;
+using UnityEngine.XR.Interaction.Toolkit;
 
 public class ToolSystem : MonoBehaviour
 {
     [Header("考古扩展系统")]
     public MarkingSystem markingSystem;
     public ProbeSystem probeSystem;
-    // ========== 新增：工具类型枚举 ==========
+    public Transform rayOrigin;
+    public float rayDistance = 10f;
+
+    // ========== 工具类型枚举 ==========
     public enum ToolType
     {
         None,       // 无工具
@@ -30,69 +35,258 @@ public class ToolSystem : MonoBehaviour
         public float damageRadius = 0.2f; // 破坏半径
         public float damageForce = 10f;  // 破坏力度
         public KeyCode hotkey;           // 快捷键
-        // ========== 新增：工具类型 ==========
         public ToolType toolType = ToolType.None;
     }
 
     [Header("工具列表")]
-    public List<Tool> tools = new List<Tool>();  // 改为public以便访问
+    public List<Tool> tools = new List<Tool>();
 
     [Header("工具挂载点")]
-    [SerializeField] private Transform toolHolder; // 工具在手中的挂载点
+    [SerializeField] private Transform toolHolder;
 
     [Header("UI管理器")]
-    [SerializeField] private UIManager uiManager; // 添加UIManager引用
+    [SerializeField] private UIManager uiManager;
 
     [Header("调试设置")]
     [SerializeField] private bool debugMode = true;
+
+    // ========== XR Input 新配置 ==========
+    [Header("XR Input")]
+    public InputActionReference rightStick;
+    public InputActionReference triggerAction;
+
+    [Header("XR右手控制器")]
+    public Transform rightHandTransform;
+
+    [Header("XR工具切换")]
+    public UnityEngine.InputSystem.InputActionReference switchAction;
+
+    [Header("XR右手追踪")]
+    public UnityEngine.XR.XRNode rightHandNode = UnityEngine.XR.XRNode.RightHand;
+
+    // ========== 动画相关 ==========
+    [Header("工具动画")]
+    public Animator toolAnimator;
+    public string useTriggerName = "Use"; // Animator里的Trigger
+
+    private Vector3 lastHandPos;
+    private Vector3 handVelocity;
 
     // 当前工具状态
     private int currentToolIndex = 0;
     private GameObject currentToolInstance;
     private Vector3 originalToolScale = Vector3.one;
 
-    // ========== 新增：当前工具类型（供其他系统访问）==========
+    private float swingCooldown = 0.4f;
+    private float lastSwingTime;
+
+    // ========== 工具切换冷却 ==========
+    private float switchCooldown = 0.3f;
+    private float lastSwitchTime = 0f;
+
+    // ========== 持续按压状态（划线用） ==========
+    private bool isHolding = false;
+
+    // 当前工具类型（供其他系统访问）
     public ToolType currentToolType = ToolType.None;
 
     // 事件：工具切换时触发
     public delegate void ToolSwitchedHandler(Tool newTool);
     public event ToolSwitchedHandler OnToolSwitched;
 
+    void OnEnable()
+    {
+        if (triggerAction != null && triggerAction.action != null)
+        {
+            triggerAction.action.Enable();
+            triggerAction.action.started += OnTriggerDown;
+            triggerAction.action.canceled += OnTriggerUp;
+        }
+
+        if (rightStick != null && rightStick.action != null)
+        {
+            rightStick.action.Enable();
+            rightStick.action.performed += OnRightStick;
+        }
+
+        if (switchAction != null && switchAction.action != null)
+        {
+            switchAction.action.Enable();
+        }
+    }
+
+    void OnDisable()
+    {
+        if (triggerAction != null && triggerAction.action != null)
+        {
+            triggerAction.action.started -= OnTriggerDown;
+            triggerAction.action.canceled -= OnTriggerUp;
+        }
+
+        if (rightStick != null && rightStick.action != null)
+        {
+            rightStick.action.performed -= OnRightStick;
+        }
+    }
+
     void Start()
     {
         InitializeToolSystem();
 
-        // 初始调试信息
         if (debugMode)
         {
             Debug.Log("=== 工具系统初始化 ===");
             Debug.Log($"工具数量: {tools.Count}");
             Debug.Log($"当前工具索引: {currentToolIndex}");
         }
+
+        if (switchAction != null && switchAction.action != null)
+        {
+            switchAction.action.performed += ctx =>
+            {
+                Vector2 v = ctx.ReadValue<Vector2>();
+                if (v.y > 0.5f)
+                {
+                    SwitchTool(-1);
+                }
+                else if (v.y < -0.5f)
+                {
+                    SwitchTool(1);
+                }
+            };
+        }
     }
 
     void Update()
     {
-        HandleToolSwitching();
-        HandleToolActions();
+        // ⭐ 按住扳机时（你已有 isHolding）
+        if (isHolding)
+        {
+            Ray ray = new Ray(rayOrigin.position, rayOrigin.forward);
+
+            RaycastHit hit;
+            if (Physics.Raycast(ray, out hit, 10f))
+            {
+                // ⭐ 找到土层（不管挂在哪层）
+                SoilLayer soil = hit.collider.GetComponentInParent<SoilLayer>();
+
+                if (soil != null)
+                {
+                    Debug.Log("命中土层：" + soil.name);
+
+                    // 💥 最暴力：直接删除
+                    Destroy(soil.gameObject);
+
+                    // 👉 防止一帧删多个（可选）
+                    isHolding = false;
+                }
+            }
+        }
+    }
+
+    // ========== 扳机按下 = 使用工具 + 动画 ==========
+    void OnTriggerDown(InputAction.CallbackContext ctx)
+    {
+        isHolding = true;
+
+        ToolType type = GetCurrentToolType();
+
+        if (type == ToolType.Marker && markingSystem != null)
+        {
+            markingSystem.OnPress();
+        }
+
+        if (type == ToolType.Probe && probeSystem != null)
+        {
+            probeSystem.DoProbe();
+        }
+
+        UseCurrentTool();
+    }
+
+
+    // ========== 扳机抬起 ==========
+    void OnTriggerUp(InputAction.CallbackContext ctx)
+    {
+        isHolding = false;
+
+        if (GetCurrentToolType() == ToolType.Marker && markingSystem != null)
+        {
+            markingSystem.OnRelease();
+        }
+    }
+
+    // ========== 右摇杆 = 切换工具 ==========
+    void OnRightStick(InputAction.CallbackContext ctx)
+    {
+        if (Time.time - lastSwitchTime < switchCooldown) return;
+
+        Vector2 axis = ctx.ReadValue<Vector2>();
+
+        if (axis.x > 0.6f)
+        {
+            NextTool();
+            lastSwitchTime = Time.time;
+        }
+        else if (axis.x < -0.6f)
+        {
+            PreviousTool();
+            lastSwitchTime = Time.time;
+        }
+    }
+
+    void NextTool()
+    {
+        SwitchTool(1);
+        if (debugMode)
+            Debug.Log("右摇杆右推: 切换到下一个工具");
+    }
+
+    void PreviousTool()
+    {
+        SwitchTool(-1);
+        if (debugMode)
+            Debug.Log("右摇杆左推: 切换到上一个工具");
+    }
+
+    void DetectSwing()
+    {
+        float speed = handVelocity.magnitude;
+        float swingThreshold = 1.2f;
+
+        if (speed > swingThreshold)
+        {
+            OnSwingDetected();
+        }
+    }
+
+    void OnSwingDetected()
+    {
+        if (Time.time - lastSwingTime < swingCooldown)
+            return;
+
+        lastSwingTime = Time.time;
+
+        if (currentToolInstance == null) return;
+
+        UseCurrentTool();
+
+        Debug.Log("🔥 挥动触发成功（已加冷却）");
     }
 
     void InitializeToolSystem()
     {
-        // 确保有主摄像机
         if (Camera.main == null)
         {
             Debug.LogError("❌ 场景中没有主摄像机！请添加Main Camera");
             return;
         }
 
-        // 初始化工具挂载点
         if (toolHolder == null)
         {
             CreateToolHolder();
         }
 
-        // 查找UIManager（如果没有手动赋值）
         if (uiManager == null)
         {
             uiManager = FindObjectOfType<UIManager>();
@@ -102,13 +296,11 @@ public class ToolSystem : MonoBehaviour
             }
         }
 
-        // 验证工具列表
         if (tools.Count == 0 && debugMode)
         {
             Debug.LogWarning("⚠️ 工具列表为空，请添加工具或使用'一键配置所有工具'");
         }
 
-        // 装备第一个工具
         if (tools.Count > 0)
         {
             EquipTool(currentToolIndex);
@@ -124,17 +316,22 @@ public class ToolSystem : MonoBehaviour
         GameObject holderObj = new GameObject("ToolHolder");
         toolHolder = holderObj.transform;
 
-        // 挂载到摄像机
-        if (Camera.main != null)
+        if (rightHandTransform != null)
+        {
+            toolHolder.SetParent(rightHandTransform);
+            toolHolder.localPosition = Vector3.zero;
+            toolHolder.localRotation = Quaternion.identity;
+            toolHolder.localScale = Vector3.one;
+        }
+        else if (Camera.main != null)
         {
             toolHolder.SetParent(Camera.main.transform);
-            // 调整位置：在摄像机右下角
             toolHolder.localPosition = new Vector3(0.3f, -0.2f, 0.5f);
-            toolHolder.localRotation = Quaternion.Euler(10f, -10f, 0f);
+            toolHolder.localRotation = Quaternion.identity;
+            toolHolder.localScale = Vector3.one;
         }
         else
         {
-            // 如果没有摄像机，挂载到当前对象
             toolHolder.SetParent(transform);
             toolHolder.localPosition = Vector3.zero;
         }
@@ -145,85 +342,91 @@ public class ToolSystem : MonoBehaviour
 
     void HandleToolSwitching()
     {
-        // 鼠标滚轮切换工具
         float scroll = Input.GetAxis("Mouse ScrollWheel");
         if (scroll != 0)
         {
             int direction = scroll > 0 ? -1 : 1;
             SwitchTool(direction);
-
             if (debugMode)
                 Debug.Log($"鼠标滚轮切换: scroll={scroll}, direction={direction}");
         }
 
-        // 数字键切换工具
         for (int i = 0; i < tools.Count; i++)
         {
             if (Input.GetKeyDown(tools[i].hotkey))
             {
                 EquipTool(i);
-
                 if (debugMode)
                     Debug.Log($"快捷键切换: 按下了 {tools[i].hotkey} -> 工具{i}");
                 break;
             }
         }
 
-        // Q键切换到上一个工具
         if (Input.GetKeyDown(KeyCode.Q))
         {
             SwitchTool(-1);
-
             if (debugMode)
                 Debug.Log("Q键按下: 切换到上一个工具");
         }
 
-        // Tab键切换到下一个工具
         if (Input.GetKeyDown(KeyCode.Tab))
         {
             SwitchTool(1);
-
             if (debugMode)
                 Debug.Log("Tab键按下: 切换到下一个工具");
         }
     }
 
-    void HandleToolActions()
-    {
-        // ✅ 正确：只触发一次
-        if (Input.GetMouseButtonDown(0) && currentToolInstance != null)
-        {
-            UseCurrentTool();
-        }
+    public GameObject tutorialUI;
 
-        // 呼吸动画
-        if (currentToolInstance != null)
+    void TriggerToolFunction()
+    {
+        switch (currentToolType)
         {
-            AnimateCurrentTool();
+            case ToolType.Shovel:
+            case ToolType.Trowel:
+                DoDig();
+                break;
+            case ToolType.Marker:
+                markingSystem?.CreateMark();
+                break;
+            case ToolType.Probe:
+                probeSystem?.DoProbe();
+                break;
         }
+    }
+
+    void DoDig()
+    {
+        RaycastHit hit;
+        if (Physics.Raycast(Camera.main.transform.position, Camera.main.transform.forward, out hit, 5f))
+        {
+            SoilLayer soil = hit.collider.GetComponent<SoilLayer>();
+            if (soil != null)
+            {
+                soil.OnDig();
+            }
+        }
+        StartCoroutine(SwingToolAnimation());
     }
 
     void PerformToolAction()
     {
-        // 播放动画
         if (currentToolInstance != null)
         {
             StartCoroutine(SwingToolAnimation());
         }
 
-        // 🔥 射线检测土层
         RaycastHit hit;
         if (Physics.Raycast(Camera.main.transform.position, Camera.main.transform.forward, out hit, 5f))
         {
             SoilLayer soil = hit.collider.GetComponent<SoilLayer>();
-
             if (soil != null)
             {
-                soil.OnDig(); // ⭐关键调用
+                soil.OnDig();
             }
         }
 
-        // 调试
         Tool currentTool = GetCurrentTool();
         if (currentTool != null && debugMode)
         {
@@ -238,7 +441,6 @@ public class ToolSystem : MonoBehaviour
         Transform toolTransform = currentToolInstance.transform;
         Vector3 originalRotation = toolTransform.localEulerAngles;
 
-        // 向前摆动
         float swingAngle = 30f;
         float swingTime = 0.1f;
         float elapsedTime = 0f;
@@ -247,101 +449,82 @@ public class ToolSystem : MonoBehaviour
         {
             elapsedTime += Time.deltaTime;
             float t = elapsedTime / swingTime;
-
-            // 摆动动画
             float angle = Mathf.Sin(t * Mathf.PI) * swingAngle;
             toolTransform.localEulerAngles = new Vector3(
                 originalRotation.x + angle,
                 originalRotation.y,
                 originalRotation.z
             );
-
             yield return null;
         }
 
-        // 恢复原位
         toolTransform.localEulerAngles = originalRotation;
     }
 
     void AnimateCurrentTool()
     {
-        // 添加轻微的呼吸动画
         float breathSpeed = 2f;
         float breathAmount = 0.01f;
-
         float breathOffset = Mathf.Sin(Time.time * breathSpeed) * breathAmount;
         Vector3 scale = originalToolScale * (1f + breathOffset);
-
         currentToolInstance.transform.localScale = scale;
     }
 
     public void SwitchTool(int direction)
     {
         int newIndex = currentToolIndex + direction;
-
-        // 循环切换逻辑
         if (newIndex < 0)
             newIndex = tools.Count - 1;
         else if (newIndex >= tools.Count)
             newIndex = 0;
-
         EquipTool(newIndex);
     }
 
-    // ========== 修改后的 EquipTool 方法 ==========
     public void EquipTool(int index)
     {
-        // 验证索引
         if (index < 0 || index >= tools.Count)
         {
             Debug.LogError($"❌ 无效的工具索引: {index}，可用范围: 0-{tools.Count - 1}");
             return;
         }
 
-        // 销毁当前工具实例
         if (currentToolInstance != null)
         {
             Destroy(currentToolInstance);
             currentToolInstance = null;
         }
 
-        // 更新当前工具索引
         currentToolIndex = index;
         Tool newTool = tools[currentToolIndex];
-
-        // ========== 新增：更新当前工具类型 ==========
         currentToolType = newTool.toolType;
 
-        // 实例化新工具
         if (newTool.toolPrefab != null && toolHolder != null)
         {
             currentToolInstance = Instantiate(newTool.toolPrefab, toolHolder);
             ToolItem item = currentToolInstance.GetComponent<ToolItem>();
-
             if (item != null)
             {
                 Debug.Log("装备工具类型: " + item.toolType);
             }
             currentToolInstance.transform.localPosition = Vector3.zero;
             currentToolInstance.transform.localRotation = Quaternion.identity;
-
-            // 保存原始缩放
             originalToolScale = currentToolInstance.transform.localScale;
 
-            // === 安全地设置标签 ===
-            // 先检查标签是否存在，如果不存在就创建
             string toolTag = "Tool";
-
-            // 尝试设置标签，如果失败则只输出警告
             try
             {
                 currentToolInstance.tag = toolTag;
             }
             catch (UnityException)
             {
-                // 标签不存在，不设置标签，只输出警告
                 if (debugMode)
                     Debug.LogWarning($"标签 '{toolTag}' 不存在，请在Unity中手动创建该标签");
+            }
+
+            // ========== 获取工具的Animator组件 ==========
+            if (currentToolInstance.GetComponent<Animator>() != null)
+            {
+                toolAnimator = currentToolInstance.GetComponent<Animator>();
             }
 
             if (debugMode)
@@ -350,30 +533,20 @@ public class ToolSystem : MonoBehaviour
         else
         {
             Debug.LogError($"❌ 无法实例化工具 '{newTool.toolName}'，预制体或挂载点为空");
-
-            // 创建临时替代品
             CreateTemporaryTool(newTool.toolName);
             return;
         }
 
-        // 更新UI
         UpdateToolUI(newTool.toolIcon, newTool.toolName);
-
-        // 触发工具切换事件
         OnToolSwitched?.Invoke(newTool);
 
-        // 调试信息
         if (debugMode)
         {
             Debug.Log($"🔄 工具切换完成: 索引={index}, 名称={newTool.toolName}, 类型={newTool.toolType}");
         }
-        // ============================
-        // ⭐控制划线 / 打孔系统
-        // ============================
 
         if (markingSystem != null)
             markingSystem.isActive = false;
-
         if (probeSystem != null)
             probeSystem.isActive = false;
 
@@ -389,7 +562,6 @@ public class ToolSystem : MonoBehaviour
         }
     }
 
-    // 创建临时工具替代品
     void CreateTemporaryTool(string toolName)
     {
         GameObject tempTool;
@@ -398,44 +570,35 @@ public class ToolSystem : MonoBehaviour
         {
             tempTool = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             tempTool.transform.localScale = new Vector3(0.1f, 0.5f, 0.1f);
-            // ========== 新增：设置临时工具类型 ==========
             currentToolType = ToolType.Shovel;
         }
         else if (toolName.Contains("铁锹"))
         {
             tempTool = GameObject.CreatePrimitive(PrimitiveType.Cube);
             tempTool.transform.localScale = new Vector3(0.3f, 0.05f, 0.2f);
-            // ========== 新增：设置临时工具类型 ==========
             currentToolType = ToolType.Shovel;
         }
-        else // 毛刷
+        else
         {
             tempTool = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             tempTool.transform.localScale = new Vector3(0.05f, 0.2f, 0.05f);
-            // ========== 新增：设置临时工具类型 ==========
             currentToolType = ToolType.Brush;
         }
 
         tempTool.transform.SetParent(toolHolder);
         tempTool.transform.localPosition = Vector3.zero;
         tempTool.transform.localRotation = Quaternion.identity;
-
         currentToolInstance = tempTool;
         originalToolScale = tempTool.transform.localScale;
 
-        // 安全地设置临时工具的标签
         string toolTag = "Tool";
         try
         {
             currentToolInstance.tag = toolTag;
         }
-        catch (UnityException)
-        {
-            // 标签不存在，不设置标签
-        }
+        catch (UnityException) { }
     }
 
-    // 更新UI方法
     void UpdateToolUI(Sprite icon, string name)
     {
         if (uiManager != null)
@@ -448,31 +611,36 @@ public class ToolSystem : MonoBehaviour
         }
     }
 
-    // 使用当前工具的方法
+    // ========== 核心方法：使用当前工具 ==========
     public void UseCurrentTool()
     {
-        if (currentToolInstance == null) return;
+        ToolType type = GetCurrentToolType();
 
-        // ⭐⭐⭐ 1. 触发动画
-        Animator anim = currentToolInstance.GetComponent<Animator>();
-        if (anim != null)
+        // ===== 挖土类（射线检测交互物体） =====
+        Ray ray = new Ray(rayOrigin.position, rayOrigin.forward);
+
+        if (Physics.Raycast(ray, out RaycastHit hit, rayDistance))
         {
-            anim.SetTrigger("Use"); // 👈关键！！！
+            var interact = hit.collider.GetComponent<IInteractable>();
+
+            if (interact != null)
+            {
+                interact.Interact(type);
+            }
         }
 
-        // ⭐⭐⭐ 2. 调用工具功能（挖土/扫描等）
-        ToolHandler handler = currentToolInstance.GetComponent<ToolHandler>();
-        if (handler != null)
+        // ===== 特殊工具（无需射线检测） =====
+        if (type == ToolType.Marker && markingSystem != null)
         {
-            handler.TriggerAttack();
+            markingSystem.OnPress();
         }
-        else
+
+        if (type == ToolType.Probe && probeSystem != null)
         {
-            Debug.LogWarning("当前工具没有ToolHandler组件");
+            probeSystem.DoProbe();
         }
     }
 
-    // 获取当前工具
     public Tool GetCurrentTool()
     {
         if (currentToolIndex >= 0 && currentToolIndex < tools.Count)
@@ -480,23 +648,19 @@ public class ToolSystem : MonoBehaviour
 
         if (debugMode && tools.Count == 0)
             Debug.LogError("❌ 工具列表为空，无法获取当前工具");
-
         return null;
     }
 
-    // 获取工具数量
     public int GetToolCount()
     {
         return tools.Count;
     }
 
-    // 获取当前工具索引
     public int GetCurrentToolIndex()
     {
         return currentToolIndex;
     }
 
-    // 获取当前工具的破坏参数
     public float GetCurrentDamageRadius()
     {
         Tool tool = GetCurrentTool();
@@ -509,45 +673,35 @@ public class ToolSystem : MonoBehaviour
         return tool != null ? tool.damageForce : 10f;
     }
 
-    // 获取当前工具实例（用于Rayfire交互）
     public GameObject GetCurrentToolInstance()
     {
         return currentToolInstance;
     }
 
-    // ========== 新增：获取当前工具类型 ==========
     public ToolType GetCurrentToolType()
     {
         return currentToolType;
     }
 
-    // ========== 新增：检查是否是特定工具 ==========
     public bool IsCurrentTool(ToolType toolType)
     {
         return currentToolType == toolType;
     }
 
-    // ========== 编辑器辅助功能 ==========
-
     [ContextMenu("一键配置所有工具")]
     void OneClickConfigureAllTools()
     {
         Debug.Log("=== 开始一键配置所有工具 ===");
-
-        // 1. 清除现有工具
         tools.Clear();
 
-        // 2. 检查并创建缺失的预制体
 #if UNITY_EDITOR
         CheckAndCreateMissingPrefabs();
 #endif
 
-        // 3. 加载预制体
         GameObject shovelPrefab = LoadPrefab("Test_洛阳铲");
         GameObject spadePrefab = LoadPrefab("Test_铁锹");
         GameObject brushPrefab = LoadPrefab("Test_毛刷");
 
-        // 4. 配置工具列表（添加工具类型）
         if (shovelPrefab != null)
         {
             tools.Add(new Tool()
@@ -557,7 +711,7 @@ public class ToolSystem : MonoBehaviour
                 damageRadius = 0.15f,
                 damageForce = 8f,
                 hotkey = KeyCode.Alpha1,
-                toolType = ToolType.Shovel    // 设置工具类型
+                toolType = ToolType.Shovel
             });
             Debug.Log("✅ 配置洛阳铲 (类型: Shovel)");
         }
@@ -571,7 +725,7 @@ public class ToolSystem : MonoBehaviour
                 damageRadius = 0.25f,
                 damageForce = 15f,
                 hotkey = KeyCode.Alpha2,
-                toolType = ToolType.Shovel    // 设置工具类型
+                toolType = ToolType.Shovel
             });
             Debug.Log("✅ 配置铁锹 (类型: Shovel)");
         }
@@ -585,12 +739,11 @@ public class ToolSystem : MonoBehaviour
                 damageRadius = 0.05f,
                 damageForce = 2f,
                 hotkey = KeyCode.Alpha3,
-                toolType = ToolType.Brush     // 设置工具类型
+                toolType = ToolType.Brush
             });
             Debug.Log("✅ 配置毛刷 (类型: Brush)");
         }
 
-        // 5. 如果没有找到预制体，创建临时工具
         if (tools.Count == 0)
         {
             Debug.LogWarning("⚠️ 未找到预制体，创建临时工具...");
@@ -599,8 +752,6 @@ public class ToolSystem : MonoBehaviour
         else
         {
             Debug.Log($"✅ 成功配置 {tools.Count} 个工具");
-
-            // 装备第一个工具
             if (Application.isPlaying && tools.Count > 0)
             {
                 EquipTool(0);
@@ -612,12 +763,10 @@ public class ToolSystem : MonoBehaviour
 
     GameObject LoadPrefab(string prefabName)
     {
-        // 尝试加载预制体
 #if UNITY_EDITOR
         string path = $"Assets/Prefabs/Tools/{prefabName}.prefab";
         return UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>(path);
 #else
-        // 运行时加载
         return Resources.Load<GameObject>($"Tools/{prefabName}");
 #endif
     }
@@ -626,32 +775,26 @@ public class ToolSystem : MonoBehaviour
     void EmergencyCreateTools()
     {
         Debug.Log("紧急创建临时工具...");
-
-        // 清除现有工具
         tools.Clear();
 
-        // 创建临时洛阳铲
         GameObject tempShovel = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
         tempShovel.name = "Temp_洛阳铲";
         tempShovel.transform.localScale = new Vector3(0.1f, 0.5f, 0.1f);
-        tempShovel.transform.position = new Vector3(100, 100, 100); // 放到远处
+        tempShovel.transform.position = new Vector3(100, 100, 100);
         tempShovel.hideFlags = HideFlags.HideAndDontSave;
 
-        // 创建临时铁锹
         GameObject tempSpade = GameObject.CreatePrimitive(PrimitiveType.Cube);
         tempSpade.name = "Temp_铁锹";
         tempSpade.transform.localScale = new Vector3(0.3f, 0.05f, 0.2f);
         tempSpade.transform.position = new Vector3(100, 100, 100);
         tempSpade.hideFlags = HideFlags.HideAndDontSave;
 
-        // 创建临时毛刷
         GameObject tempBrush = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
         tempBrush.name = "Temp_毛刷";
         tempBrush.transform.localScale = new Vector3(0.05f, 0.2f, 0.05f);
         tempBrush.transform.position = new Vector3(100, 100, 100);
         tempBrush.hideFlags = HideFlags.HideAndDontSave;
 
-        // 添加到工具列表（带工具类型）
         tools.Add(new Tool()
         {
             toolName = "洛阳铲",
@@ -659,7 +802,7 @@ public class ToolSystem : MonoBehaviour
             damageRadius = 0.15f,
             damageForce = 8f,
             hotkey = KeyCode.Alpha1,
-            toolType = ToolType.Shovel    // 设置工具类型
+            toolType = ToolType.Shovel
         });
 
         tools.Add(new Tool()
@@ -669,7 +812,7 @@ public class ToolSystem : MonoBehaviour
             damageRadius = 0.25f,
             damageForce = 15f,
             hotkey = KeyCode.Alpha2,
-            toolType = ToolType.Shovel    // 设置工具类型
+            toolType = ToolType.Shovel
         });
 
         tools.Add(new Tool()
@@ -679,12 +822,11 @@ public class ToolSystem : MonoBehaviour
             damageRadius = 0.05f,
             damageForce = 2f,
             hotkey = KeyCode.Alpha3,
-            toolType = ToolType.Brush     // 设置工具类型
+            toolType = ToolType.Brush
         });
 
         Debug.Log("✅ 紧急修复完成，现在有3个临时工具");
 
-        // 立即装备第一个工具
         if (Application.isPlaying)
         {
             EquipTool(0);
@@ -694,32 +836,27 @@ public class ToolSystem : MonoBehaviour
 #if UNITY_EDITOR
     void CheckAndCreateMissingPrefabs()
     {
-        // 确保目录存在
         if (!System.IO.Directory.Exists("Assets/Prefabs/Tools"))
             System.IO.Directory.CreateDirectory("Assets/Prefabs/Tools");
 
-        // 检查洛阳铲
         if (UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Tools/Test_洛阳铲.prefab") == null)
         {
             Debug.Log("创建洛阳铲预制体...");
             CreateSimplePrefab("Test_洛阳铲", PrimitiveType.Cylinder, new Vector3(0.1f, 0.5f, 0.1f));
         }
 
-        // 检查铁锹
         if (UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Tools/Test_铁锹.prefab") == null)
         {
             Debug.Log("创建铁锹预制体...");
             CreateSimplePrefab("Test_铁锹", PrimitiveType.Cube, new Vector3(0.3f, 0.05f, 0.2f));
         }
 
-        // 检查毛刷
         if (UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Tools/Test_毛刷.prefab") == null)
         {
             Debug.Log("创建毛刷预制体...");
             CreateSimplePrefab("Test_毛刷", PrimitiveType.Cylinder, new Vector3(0.05f, 0.2f, 0.05f));
         }
 
-        // 刷新资产数据库
         UnityEditor.AssetDatabase.Refresh();
     }
 
@@ -729,7 +866,6 @@ public class ToolSystem : MonoBehaviour
         obj.name = name;
         obj.transform.localScale = scale;
 
-        // 使用sharedMaterial避免材质泄漏警告
         Renderer renderer = obj.GetComponent<Renderer>();
         if (renderer != null)
         {
@@ -741,7 +877,6 @@ public class ToolSystem : MonoBehaviour
         string path = $"Assets/Prefabs/Tools/{name}.prefab";
         UnityEditor.PrefabUtility.SaveAsPrefabAsset(obj, path);
 
-        // 延迟销毁，避免立即销毁问题
         UnityEditor.EditorApplication.delayCall += () =>
         {
             if (obj != null)

@@ -12,6 +12,7 @@ TagManager:
   - BrokenArtifact
   - Diggable
   - TopSoil
+  - Camera0
   layers:
   - Default
   - TransparentFX

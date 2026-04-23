@@ -1,5 +1,6 @@
 using UnityEngine;
-using UnityEngine.UI; // 添加UI命名空间
+using UnityEngine.UI;
+using UnityEngine.InputSystem;
 
 public class PlayerController : MonoBehaviour
 {
@@ -24,7 +25,7 @@ public class PlayerController : MonoBehaviour
     private float currentStamina;
 
     [Header("UI引用")]
-    public Slider staminaSlider; // 体力条引用
+    public Slider staminaSlider;
 
     [Header("视角设置")]
     [SerializeField] private float mouseSensitivity = 2f;
@@ -34,6 +35,11 @@ public class PlayerController : MonoBehaviour
     [Header("工具交互")]
     [SerializeField] private KeyCode interactKey = KeyCode.E;
     [SerializeField] private float interactRange = 3f;
+
+    // ========== XR 左手移动 ==========
+    [Header("XR 左手移动")]
+    public InputActionReference moveAction;
+    public float xrMoveSpeed = 2f;
 
     // 组件引用
     private CharacterController characterController;
@@ -76,6 +82,22 @@ public class PlayerController : MonoBehaviour
     private CrouchState crouchState = CrouchState.Standing;
     private float crouchTransitionTime = 0f;
     private const float crouchTransitionDuration = 0.3f;
+
+    void OnEnable()
+    {
+        if (moveAction != null && moveAction.action != null)
+        {
+            moveAction.action.Enable();
+        }
+    }
+
+    void OnDisable()
+    {
+        if (moveAction != null && moveAction.action != null)
+        {
+            moveAction.action.Disable();
+        }
+    }
 
     void Start()
     {
@@ -132,7 +154,7 @@ public class PlayerController : MonoBehaviour
         // 3. 处理视角旋转
         HandleMouseLook();
 
-        // 4. 处理玩家移动（包含体力系统）
+        // 4. 处理玩家移动（使用XR摇杆）
         HandleMovement();
 
         // 5. 处理跳跃
@@ -153,10 +175,8 @@ public class PlayerController : MonoBehaviour
 
     void CheckGrounded()
     {
-        // 方法1: 使用 CharacterController.isGrounded
         isGrounded = characterController.isGrounded;
 
-        // 方法2: 使用射线检测作为备用
         if (!isGrounded)
         {
             Vector3 rayStart = playerTransform.position;
@@ -164,12 +184,10 @@ public class PlayerController : MonoBehaviour
 
             isGrounded = Physics.Raycast(rayStart, Vector3.down, groundCheckDistance, groundLayer);
 
-            // 绘制调试射线
             Debug.DrawRay(rayStart, Vector3.down * groundCheckDistance,
                 isGrounded ? Color.green : Color.red);
         }
 
-        // 方法3: 使用球体检测作为第二备用
         if (!isGrounded)
         {
             Vector3 spherePos = playerTransform.position;
@@ -177,7 +195,6 @@ public class PlayerController : MonoBehaviour
             isGrounded = Physics.CheckSphere(spherePos, characterController.radius * 0.9f, groundLayer);
         }
 
-        // 只在状态变化时输出日志
         if (isGrounded != m_lastGroundedState)
         {
             Debug.Log($"地面状态变化: {m_lastGroundedState} -> {isGrounded}");
@@ -187,16 +204,13 @@ public class PlayerController : MonoBehaviour
 
     void HandleCrouchState()
     {
-        // 记录输入状态
         bool crouchKeyDown = Input.GetKeyDown(KeyCode.LeftControl);
 
-        // 更新蹲下状态机
         switch (crouchState)
         {
             case CrouchState.Standing:
                 if (crouchKeyDown)
                 {
-                    // 开始蹲下
                     crouchState = CrouchState.TransitioningToCrouch;
                     crouchTransitionTime = 0f;
                     isCrouching = true;
@@ -208,7 +222,6 @@ public class PlayerController : MonoBehaviour
             case CrouchState.Crouching:
                 if (crouchKeyDown)
                 {
-                    // 尝试站立
                     if (CheckCeilingClearance())
                     {
                         crouchState = CrouchState.TransitioningToStand;
@@ -243,13 +256,11 @@ public class PlayerController : MonoBehaviour
                 break;
         }
 
-        // 如果玩家在站立状态且头顶有障碍物，强制蹲下
         if (crouchState == CrouchState.Standing && Time.time > lastCeilingCheckTime + ceilingCheckCooldown)
         {
             canStandUp = CheckCeilingClearance();
             lastCeilingCheckTime = Time.time;
 
-            // 如果无法站立，强制蹲下
             if (!canStandUp)
             {
                 crouchState = CrouchState.TransitioningToCrouch;
@@ -261,7 +272,6 @@ public class PlayerController : MonoBehaviour
         }
     }
 
-    // 检查头顶是否有足够的空间站立
     bool CheckCeilingClearance()
     {
         Vector3 capsuleTop = transform.position + Vector3.up * (standingHeight - 0.1f);
@@ -270,12 +280,10 @@ public class PlayerController : MonoBehaviour
 
     void UpdatePlayerHeight()
     {
-        // 根据状态机决定高度
         float transitionProgress = Mathf.Clamp01(crouchTransitionTime / crouchTransitionDuration);
 
         if (crouchState == CrouchState.TransitioningToCrouch || crouchState == CrouchState.TransitioningToStand)
         {
-            // 使用缓动函数实现平滑过渡
             float t = EaseInOutCubic(transitionProgress);
             currentHeight = Mathf.Lerp(
                 crouchState == CrouchState.TransitioningToCrouch ? standingHeight : crouchHeight,
@@ -285,17 +293,14 @@ public class PlayerController : MonoBehaviour
         }
         else
         {
-            // 非过渡状态，直接设置目标高度
             currentHeight = Mathf.Lerp(currentHeight, targetHeight, Time.deltaTime * 15f);
         }
 
-        // 确保高度不会过度变化
         if (Mathf.Abs(currentHeight - targetHeight) < 0.01f)
         {
             currentHeight = targetHeight;
         }
 
-        // 更新CharacterController的高度和中心点
         if (characterController != null)
         {
             characterController.height = currentHeight;
@@ -303,11 +308,9 @@ public class PlayerController : MonoBehaviour
             characterController.center = newCenter;
         }
 
-        // 更新摄像机位置
         UpdateCameraPosition();
     }
 
-    // 缓动函数：三次缓入缓出
     float EaseInOutCubic(float t)
     {
         return t < 0.5f ? 4f * t * t * t : 1f - Mathf.Pow(-2f * t + 2f, 3f) / 2f;
@@ -320,7 +323,6 @@ public class PlayerController : MonoBehaviour
             Vector3 camPos = cameraTransform.localPosition;
             float targetY = currentHeight - 0.1f;
 
-            // 平滑更新摄像机高度
             float smoothSpeed = 15f;
             camPos.y = Mathf.Lerp(camPos.y, targetY, Time.deltaTime * smoothSpeed);
             cameraTransform.localPosition = camPos;
@@ -334,12 +336,10 @@ public class PlayerController : MonoBehaviour
         float mouseX = Input.GetAxis("Mouse X") * mouseSensitivity;
         float mouseY = Input.GetAxis("Mouse Y") * mouseSensitivity;
 
-        // 使用平滑的旋转
         playerTransform.Rotate(Vector3.up * mouseX);
         xRotation -= mouseY;
         xRotation = Mathf.Clamp(xRotation, -maxLookAngle, maxLookAngle);
 
-        // 使用Slerp实现平滑旋转
         Quaternion targetRotation = Quaternion.Euler(xRotation, 0f, 0f);
         cameraTransform.localRotation = Quaternion.Slerp(
             cameraTransform.localRotation,
@@ -348,27 +348,41 @@ public class PlayerController : MonoBehaviour
         );
     }
 
+    // ========== XR 左手移动 ==========
     void HandleMovement()
     {
-        float horizontal = Input.GetAxis("Horizontal");
-        float vertical = Input.GetAxis("Vertical");
+        // 使用 XR 摇杆输入
+        Vector2 input = Vector2.zero;
 
-        // 计算移动方向
-        Vector3 moveDirection = (playerTransform.right * horizontal + playerTransform.forward * vertical).normalized;
+        if (moveAction != null && moveAction.action != null)
+        {
+            input = moveAction.action.ReadValue<Vector2>();
+        }
 
-        // 冲刺检测（包含体力检查）
-        bool shiftPressed = Input.GetKey(KeyCode.LeftShift);
-        bool hasMovementInput = (horizontal != 0 || vertical != 0);
-        bool hasEnoughStamina = currentStamina >= minStaminaToSprint;
+        // 计算移动方向（基于摄像机朝向）
+        Vector3 forward = cameraTransform.forward;
+        Vector3 right = cameraTransform.right;
 
+        forward.y = 0;
+        right.y = 0;
+        forward.Normalize();
+        right.Normalize();
+
+        Vector3 move = forward * input.y + right * input.x;
+
+        // 计算目标速度
         float targetSpeed = GetCurrentMoveSpeed();
+
+        // 冲刺检测（键盘 Shift）
+        bool shiftPressed = Input.GetKey(KeyCode.LeftShift);
+        bool hasMovementInput = (input.x != 0 || input.y != 0);
+        bool hasEnoughStamina = currentStamina >= minStaminaToSprint;
 
         if (shiftPressed && hasMovementInput && crouchState != CrouchState.Crouching && isGrounded && hasEnoughStamina)
         {
             targetSpeed = runSpeed;
             isSprinting = true;
 
-            // 消耗体力
             currentStamina -= staminaConsumptionRate * Time.deltaTime;
             if (currentStamina < 0) currentStamina = 0;
         }
@@ -376,7 +390,6 @@ public class PlayerController : MonoBehaviour
         {
             isSprinting = false;
 
-            // 恢复体力（不冲刺时）
             if (!isSprinting && currentStamina < maxStamina)
             {
                 currentStamina += staminaRecoveryRate * Time.deltaTime;
@@ -384,26 +397,22 @@ public class PlayerController : MonoBehaviour
             }
         }
 
-        // 如果体力不足，强制退出冲刺
         if (currentStamina < minStaminaToSprint)
         {
             isSprinting = false;
             targetSpeed = walkSpeed;
         }
 
-        // 平滑过渡速度
         currentSpeed = Mathf.Lerp(currentSpeed, targetSpeed, Time.deltaTime * 10f);
 
-        // 计算速度
-        Vector3 horizontalVelocity = moveDirection * currentSpeed;
+        // 应用移动
+        Vector3 horizontalVelocity = move * currentSpeed;
         velocity.x = horizontalVelocity.x;
         velocity.z = horizontalVelocity.z;
 
-        // 更新体力UI
         UpdateStaminaUI();
     }
 
-    // 获取当前移动速度（蹲下时变慢）
     float GetCurrentMoveSpeed()
     {
         if (crouchState == CrouchState.Crouching)
@@ -411,7 +420,6 @@ public class PlayerController : MonoBehaviour
             return crouchSpeed;
         }
 
-        // 过渡期间使用蹲下速度
         if (crouchState == CrouchState.TransitioningToCrouch || crouchState == CrouchState.TransitioningToStand)
         {
             return Mathf.Lerp(walkSpeed, crouchSpeed, crouchTransitionTime / crouchTransitionDuration);
@@ -424,12 +432,10 @@ public class PlayerController : MonoBehaviour
     {
         if (isGrounded && Input.GetButtonDown("Jump"))
         {
-            // 如果在蹲下状态，先检查能否站立
             if (crouchState == CrouchState.Crouching || crouchState == CrouchState.TransitioningToCrouch)
             {
                 if (CheckCeilingClearance())
                 {
-                    // 强制站立
                     crouchState = CrouchState.Standing;
                     isCrouching = false;
                     targetHeight = standingHeight;
@@ -439,7 +445,7 @@ public class PlayerController : MonoBehaviour
                 else
                 {
                     Debug.Log("头顶空间不足，无法跳跃");
-                    return; // 无法跳跃
+                    return;
                 }
             }
 
@@ -452,7 +458,7 @@ public class PlayerController : MonoBehaviour
     {
         if (isGrounded && velocity.y < 0)
         {
-            velocity.y = -2f; // 轻微向下力，确保贴地
+            velocity.y = -2f;
         }
         else
         {
@@ -466,7 +472,6 @@ public class PlayerController : MonoBehaviour
         {
             staminaSlider.value = currentStamina / maxStamina;
 
-            // 低体力警告
             if (currentStamina < 20f)
             {
                 staminaSlider.fillRect.GetComponent<Image>().color = Color.red;
@@ -494,7 +499,7 @@ public class PlayerController : MonoBehaviour
             }
         }
 
-        // E键保持拾取功能
+        // E键拾取工具
         if (Input.GetKeyDown(interactKey))
         {
             if (!hasToolEquipped)
@@ -503,7 +508,6 @@ public class PlayerController : MonoBehaviour
             }
             else
             {
-                // 如果有工具系统，使用工具
                 ToolSystem toolSystem = FindObjectOfType<ToolSystem>();
                 if (toolSystem != null)
                 {
@@ -567,35 +571,6 @@ public class PlayerController : MonoBehaviour
         }
     }
 
-    //void OnGUI()
-    //{
-       // GUILayout.BeginArea(new Rect(10, 10, 300, 250));
-
-        //GUILayout.Label($"=== 玩家状态 ===");
-        //GUILayout.Label($"位置: {playerTransform.position:F2}");
-        //GUILayout.Label($"状态: {(isGrounded ? "在地面" : "在空中")}");
-        //GUILayout.Label($"姿势: {GetPostureDescription()}");
-        //GUILayout.Label($"蹲下状态: {crouchState}");
-        //GUILayout.Label($"高度: {currentHeight:F2}");
-        //GUILayout.Label($"水平速度: {new Vector3(velocity.x, 0, velocity.z).magnitude:F2} m/s");
-        //GUILayout.Label($"垂直速度: {velocity.y:F2}");
-        //GUILayout.Label($"体力: {currentStamina:F0}/{maxStamina}");
-        //GUILayout.Label($"工具: {(hasToolEquipped ? currentTool.name : "无")}");
-
-        //GUILayout.Label($"");
-        //GUILayout.Label($"=== 控制说明 ===");
-        //GUILayout.Label($"WASD: 移动");
-        //GUILayout.Label($"鼠标: 视角");
-        //GUILayout.Label($"左Shift: 冲刺");
-        //GUILayout.Label($"左Ctrl: 蹲下/站立");
-        //GUILayout.Label($"空格: 跳跃");
-        //GUILayout.Label($"鼠标左键: 使用工具");
-        //GUILayout.Label($"E: 使用/拾取工具");
-        //GUILayout.Label($"Q: 丢弃工具");
-
-       // GUILayout.EndArea();
-    //}
-
     string GetPostureDescription()
     {
         switch (crouchState)
@@ -615,9 +590,6 @@ public class PlayerController : MonoBehaviour
 
     // ========== 公共方法 ==========
 
-    /// <summary>
-    /// 强制设置蹲下状态
-    /// </summary>
     public void SetCrouching(bool crouch)
     {
         if (crouch)
@@ -634,49 +606,31 @@ public class PlayerController : MonoBehaviour
         }
     }
 
-    /// <summary>
-    /// 强制设置冲刺状态
-    /// </summary>
     public void SetSprinting(bool sprint)
     {
         isSprinting = sprint;
     }
 
-    /// <summary>
-    /// 获取当前速度向量
-    /// </summary>
     public Vector3 GetVelocity()
     {
         return velocity;
     }
 
-    /// <summary>
-    /// 获取是否在地面
-    /// </summary>
     public bool IsGrounded()
     {
         return isGrounded;
     }
 
-    /// <summary>
-    /// 获取当前蹲下状态
-    /// </summary>
     public CrouchState GetCrouchState()
     {
         return crouchState;
     }
 
-    /// <summary>
-    /// 获取当前体力值
-    /// </summary>
     public float GetCurrentStamina()
     {
         return currentStamina;
     }
 
-    /// <summary>
-    /// 设置体力值（用于调试）
-    /// </summary>
     public void SetStamina(float value)
     {
         currentStamina = Mathf.Clamp(value, 0, maxStamina);

@@ -50,8 +50,8 @@ namespace LibreFracture
         private void SetAsleep(bool value)
         {
             _asleep = value;
-            _collider.enabled = !value;      // Åö×²Æ÷£º²»Ë¯ÃßÊ±ÆôÓÃ
-            _meshRenderer.enabled = !value;   // äÖÈ¾Æ÷£º²»Ë¯ÃßÊ±ÆôÓÃ
+            _collider.enabled = !value;      // ï¿½ï¿½×²ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ë¯ï¿½ï¿½Ê±ï¿½ï¿½ï¿½ï¿½
+            _meshRenderer.enabled = !value;   // ï¿½ï¿½È¾ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ë¯ï¿½ï¿½Ê±ï¿½ï¿½ï¿½ï¿½
             foreach (ChunkNode node in _nodes)
             {
                 node.enabled = !value;

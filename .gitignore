@@ -98,4 +98,9 @@ ehthumbs.db
 *.log
 *.tmp
 *.cache
-node_modules/
+node_modules/Library/
+Temp/
+Obj/
+Build/
+UserSettings/
+*.apk

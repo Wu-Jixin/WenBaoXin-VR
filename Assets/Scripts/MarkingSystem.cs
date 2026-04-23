@@ -10,24 +10,34 @@ public class MarkingSystem : MonoBehaviour
 
     public bool isActive = false; // 是否启用（由ToolSystem控制）
 
-    void Update()
+    public Transform rayOrigin;
+
+    public void OnPress()
     {
         if (!isActive) return;
 
-        if (Input.GetMouseButtonDown(0))
-        {
-            StartLine();
-        }
-        else if (Input.GetMouseButton(0))
-        {
-            Draw();
-        }
-        else if (Input.GetMouseButtonUp(0))
-        {
-            EndLine();
-        }
+        UIManager.Instance?.ShowDebug("开始划线"); // ⭐ 加在这里
+
+        StartLine();
     }
 
+    public void OnHold()
+    {
+        if (!isActive) return;
+
+        UIManager.Instance?.ShowDebug("绘制中"); // ⭐ 加在这里
+
+        Draw();
+    }
+
+    public void OnRelease()
+    {
+        if (!isActive) return;
+
+        UIManager.Instance?.ShowDebug("结束划线"); // （可选）
+
+        EndLine();
+    }
     void StartLine()
     {
         currentLine = Instantiate(linePrefab);
@@ -36,7 +46,7 @@ public class MarkingSystem : MonoBehaviour
 
     void Draw()
     {
-        Ray ray = Camera.main.ScreenPointToRay(Input.mousePosition);
+        Ray ray = new Ray(rayOrigin.position, rayOrigin.forward);
 
         if (Physics.Raycast(ray, out RaycastHit hit))
         {
@@ -62,6 +72,22 @@ public class MarkingSystem : MonoBehaviour
         }
     }
 
+    public void CreateMark()
+    {
+        Debug.Log("创建划线");
+
+        // 示例：射线落点生成标记
+        Ray ray = new Ray(rayOrigin.position, rayOrigin.forward);
+        RaycastHit hit;
+
+        if (Physics.Raycast(ray, out hit))
+        {
+            GameObject mark = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            mark.transform.position = hit.point + hit.normal * 0.01f;
+            mark.transform.rotation = Quaternion.LookRotation(hit.normal);
+            mark.transform.localScale = Vector3.one * 0.1f;
+        }
+    }
     void EndLine()
     {
         currentLine = null;

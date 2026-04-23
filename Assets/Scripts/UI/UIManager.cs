@@ -17,6 +17,11 @@ public class UIManager : MonoBehaviour
     [Header("提示文本")]
     public TMP_Text guidanceText;
 
+    public void ShowDebug(string msg)
+    {
+        ShowGuidance("DEBUG: " + msg);
+    }
+
     // ⭐ 当前提示协程（防止闪烁）
     private Coroutine currentGuidanceCoroutine;
 
